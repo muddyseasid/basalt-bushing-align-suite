@@ -1,0 +1,16 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "basalt-bushing-align"
+version = "0.1.0"
+description = "Batch-invariant thermal field micro-batch aggregation and draw-rate alignment for alkali-resistant basalt fiber bushings."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
