@@ -246,7 +246,7 @@ class BushingTreeFolder:
         ver = self._calibration_version if calibration_version is None else calibration_version
         grouped: dict[str, list[NozzleReading]] = {}
         for item in readings:
-            if item.is_padding or item.is_plugged or item.retracted:
+            if item.is_padding or item.is_plugged or item.retracted or item.is_timeout:
                 continue
             grouped.setdefault(item.bushing_zone, []).append(item)
 

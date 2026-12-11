@@ -19,6 +19,18 @@ def canonical_sort_key(reading: NozzleReading) -> tuple[str, int, int, str]:
     )
 
 
+def sample_identity(reading: NozzleReading) -> tuple[str, int, int, str]:
+    """Return the physical-sample identity used for cross-batch deduplication.
+
+    A reading's identity is its sampling round (``sample_key``, defaulting to
+    ``batch_key``) plus the physical tip and event timestamp. ``frame_id`` is
+    deliberately excluded: re-wrapped frames of the same physical sample must
+    not be counted twice when a batch is mixed or retried.
+    """
+    round_key = reading.sample_key or reading.batch_key
+    return (round_key, reading.tip_index, reading.event_ts_ms, reading.bushing_zone)
+
+
 def build_canonical_digest(
     readings: Iterable[NozzleReading],
     calibration_version: int,
@@ -74,8 +86,14 @@ class NozzleFrameIngestor:
         batch_key: str,
         policy: WatermarkPolicy,
         calibration_version: int = 1,
+        zone: str | None = None,
     ) -> IngestedBatch:
-        """Apply causal watermark fence, mask isolation, sentinel rejection, and canonical sort."""
+        """Apply causal watermark fence, mask isolation, sentinel rejection, and canonical sort.
+
+        When ``zone`` is supplied, readings belonging to other bushing zones are excluded and
+        counted in ``cross_zone_filtered_count``. Zone-scoped reporting therefore contributes
+        exactly the same samples as a mixed batch for that zone.
+        """
         raw_list = list(readings)
         active_by_id: dict[str, NozzleReading] = {}
 
@@ -85,12 +103,20 @@ class NozzleFrameIngestor:
         sentinel_filtered_count = 0
         duplicate_filtered_count = 0
         retracted_filtered_count = 0
+        timeout_filtered_count = 0
+        cross_zone_filtered_count = 0
 
         min_allowed_ts = policy.watermark_ts_ms - policy.max_lateness_ms
 
         for item in raw_list:
             if item.retracted:
                 retracted_filtered_count += 1
+                continue
+            if item.is_timeout:
+                timeout_filtered_count += 1
+                continue
+            if zone is not None and item.bushing_zone != zone:
+                cross_zone_filtered_count += 1
                 continue
             if item.is_padding or item.is_plugged:
                 masked_count += 1
@@ -120,6 +146,8 @@ class NozzleFrameIngestor:
                 is_padding=False,
                 calibration_version=calibration_version,
                 retracted=False,
+                is_timeout=False,
+                sample_key=item.sample_key,
             )
             active_by_id[item.frame_id] = stamped
 
@@ -136,6 +164,8 @@ class NozzleFrameIngestor:
             sentinel_filtered_count=sentinel_filtered_count,
             duplicate_filtered_count=duplicate_filtered_count,
             retracted_filtered_count=retracted_filtered_count,
+            timeout_filtered_count=timeout_filtered_count,
+            cross_zone_filtered_count=cross_zone_filtered_count,
         )
         return IngestedBatch(
             batch_key=batch_key,

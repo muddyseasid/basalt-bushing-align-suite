@@ -39,6 +39,7 @@ class ParityAuditReport:
     overall_max_delta: float
     all_passed: bool
     regimes: tuple[RegimeDelta, ...] = field(default_factory=tuple)
+    zone_partition_delta: RegimeDelta | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize parity audit report to JSON-compatible dictionary."""
@@ -49,6 +50,10 @@ class ParityAuditReport:
             "overall_max_delta": self.overall_max_delta,
             "all_passed": self.all_passed,
             "regimes": [item.to_dict() for item in self.regimes],
+            "zone_partition_delta": (
+                None if self.zone_partition_delta is None
+                else self.zone_partition_delta.to_dict()
+            ),
         }
 
 

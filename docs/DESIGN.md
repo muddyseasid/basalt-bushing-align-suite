@@ -36,12 +36,21 @@ Orchestration (顶层编排与协议入口)
 
 ## 3. 核心数值算法与状态机机制
 
-### 3.1 规范键排序与双精度补偿二叉树归约
+### 3.1 分区上报、采样轮次与调速窗口
+
+- **温区统计**：`NozzleFrameIngestor.ingest(..., zone=Z)` 只保留该温区读数，其余计入 `cross_zone_filtered_count`；`MeltOffsetNormalizer.normalize_zone` 亦显式按温区过滤，避免分区上报把多温区混算。
+- **超时隔离**：`is_timeout` 读数在接入层即计入 `timeout_filtered_count`，不进入归一、折叠、漂移或牵伸任一路径。
+- **采样轮次（round）**：`workflow.ingest_and_align` 以 `round_key` 标识一次采样轮次，并以 `(calibration_version, round_key, sample_hash)` 持久化已计入的物理样本，`sample_hash` 由温区、孔位与事件时间戳构成——与投递它的 `batch_key` 无关，因此换键重试不会重复计数。
+- **绝对目标而非增量**：每区在轮次内的调速目标是 `round_base + round_gain * clip(round_mean_gradient)`，`round_base` 在该轮首次触达时锁定并持久化，`round_gain` 由持久化的轮次序号决定，与分批次数无关。新增分片只会把目标**细化**到整批等效值，绝不会叠加第二次增量。
+- **一次生效**：`draw_zone_applied` 以 `(calibration_version, round_key, bushing_zone)` 为主键，目标未变时重放为无操作并返回 `zone_already_applied`；进程重启后由 `draw_speed_state`、`draw_round_state`、`draw_rounds`、`round_samples` 恢复速度、轮次基线与轮次序号。
+- **窗口决策**：`DrawWindowPolicy` 给出调速窗口预算与区际速差阈值。`DrawRateAccumulator.decide_zone` 在邻区未齐时比较“立即调速的预计速差”与阈值：窗口仍充足且可能拉大速差则 `wait`，窗口即将耗尽则 `apply`，并始终返回结构化 `reason` 与 `reason_code`。
+
+### 3.2 规范键排序与双精度补偿二叉树归约
 - `nozzle_frame_ingest` 为每条有效读数构建规范排序键 `(bushing_zone, tip_index, event_ts_ms, frame_id)`，并执行因果水位截断（`event_ts_ms <= watermark_ts_ms`）与掩码过滤。
 - `bushing_tree_fold` 采用无误差分裂补偿数对 `(hi, lo)` 表示约 106 位有效精度的中间累加量，在区段内以成对二叉树折叠规避线性连加误差；跨微批与跨分片采用二阶中心矩结合律并行合并公式在双精度补偿数对上精确归约。
 - 迟到分片撤回利用二阶中心矩精确逆合并恒等式，直接从当前区段状态减去被撤回分片的统计贡献，无需保存全量历史原始记录，内存复杂度严格受限于漏板区段数 $O(Z)$。
 
-### 3.2 标定版本全局传播与事务一致性
+### 3.3 标定版本全局传播与事务一致性
 - `furnace_snap_store` 使用 SQLite WAL 模式及 `BEGIN IMMEDIATE` 写锁管理三张表：`bushing_calibrations`、`nozzle_commits` 与 `furnace_rollbacks`。
 - 更新标定配置必须校验 `expected_rev` 乐观锁；提交微批以 `batch_key` 为幂等主键，相同摘要重放直接返回幂等命中，摘要冲突立即拒绝。
 - 当前激活的 `CalibrationProfile` 由编排层统一读取并传播至四个下游组件：`melt_offset_norm`（参考温度偏移基准）、`bushing_tree_fold`（版本标记摘要）、`draw_rate_accum`（目标温度、张力、步进增益及代际清零边界）以及 `filament_drift_fence`（温漂告警阈值与最低张力门槛）。

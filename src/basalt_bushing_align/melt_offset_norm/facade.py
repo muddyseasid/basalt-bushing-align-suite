@@ -108,7 +108,15 @@ class MeltOffsetNormalizer:
     ) -> ZoneMomentProfile:
         """Compute offset-safe moments and z-scores for a single bushing zone."""
         active = sorted(
-            (r for r in readings if not r.is_padding and not r.is_plugged and not r.retracted),
+            (
+                r
+                for r in readings
+                if not r.is_padding
+                and not r.is_plugged
+                and not r.retracted
+                and not r.is_timeout
+                and r.bushing_zone == bushing_zone
+            ),
             key=lambda r: (r.bushing_zone, r.tip_index, r.event_ts_ms, r.frame_id),
         )
         if not active:
@@ -174,6 +182,8 @@ class MeltOffsetNormalizer:
         """Normalize all active zones inside an ingested batch deterministically."""
         by_zone: dict[str, list[NozzleReading]] = {}
         for item in batch.active_readings:
+            if item.is_padding or item.is_plugged or item.retracted or item.is_timeout:
+                continue
             by_zone.setdefault(item.bushing_zone, []).append(item)
         return {
             zone: self.normalize_zone(zone, items)

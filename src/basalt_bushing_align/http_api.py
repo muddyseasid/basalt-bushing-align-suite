@@ -131,6 +131,20 @@ class BushingHttpRouter:
         batch_key = str(payload.get("batch_key", "")).strip()
         if not batch_key:
             raise ValueError("Field 'batch_key' is required.")
+        zone = payload.get("zone")
+        if zone is not None:
+            zone = str(zone).strip() or None
+        round_key = payload.get("round_key")
+        if round_key is not None:
+            round_key = str(round_key).strip() or None
+        expected_zones = payload.get("expected_zones")
+        if expected_zones is not None:
+            if not isinstance(expected_zones, list):
+                raise ValueError("Field 'expected_zones' must be a JSON list of zone names.")
+            expected_zones = [str(item) for item in expected_zones]
+        now_ts_ms = payload.get("now_ts_ms")
+        if now_ts_ms is not None:
+            now_ts_ms = int(now_ts_ms)
         readings = [NozzleReading.from_dict(item) for item in raw_frames]
         watermark_ts_ms = int(
             payload.get(
@@ -144,6 +158,10 @@ class BushingHttpRouter:
             batch_key=batch_key,
             watermark_ts_ms=watermark_ts_ms,
             apply_draw_step=apply_step,
+            zone=zone,
+            round_key=round_key,
+            expected_zones=expected_zones,
+            now_ts_ms=now_ts_ms,
         )
         return (int(HTTPStatus.OK), result)
 

@@ -176,6 +176,26 @@ def _compare_regimes(
     )
 
 
+def _draw_zone_gradients(
+    chunks: Sequence[Sequence[NozzleReading]],
+    calibration: CalibrationProfile,
+    watermark_ts_ms: int,
+) -> dict[str, float]:
+    """Per-zone mean draw gradients produced by an arbitrary chunk partition of one round."""
+    ingestor = NozzleFrameIngestor()
+    folder = BushingTreeFolder(calibration_version=calibration.version)
+    policy = WatermarkPolicy(watermark_ts_ms=watermark_ts_ms)
+    for idx, chunk in enumerate(chunks):
+        ingested = ingestor.ingest(
+            chunk, batch_key=f"zone-chunk-{idx}", policy=policy,
+            calibration_version=calibration.version,
+        )
+        folder.merge_into_state(folder.fold_readings(ingested.active_readings, calibration.version))
+    accum = DrawRateAccumulator(calibration=calibration)
+    accum.accumulate_zones(folder.snapshot().zones, calibration)
+    return accum.preview_mean_gradients()
+
+
 class BushingAuditReplayer:
     """Executes six-regime parity checks and transactional fault-injection replays."""
 
@@ -248,13 +268,60 @@ class BushingAuditReplayer:
                 delta.max_weight_delta,
             )
 
+        zone_delta = self.compare_zone_partitioned_draw(readings, calibration, watermark_ts_ms)
+        overall_max = max(
+            overall_max,
+            zone_delta.max_temp_mean_delta,
+            zone_delta.max_temp_var_delta,
+            zone_delta.max_grad_delta,
+            zone_delta.max_weight_delta,
+        )
+
         return ParityAuditReport(
             calibration_version=calibration.version,
             tolerance=tolerance,
             active_frame_count=base_snap.total_active_count,
             overall_max_delta=overall_max,
-            all_passed=all(d.passed for d in deltas),
+            all_passed=all(d.passed for d in deltas) and zone_delta.passed,
             regimes=tuple(deltas),
+            zone_partition_delta=zone_delta,
+        )
+
+    def compare_zone_partitioned_draw(
+        self,
+        readings: Sequence[NozzleReading],
+        calibration: CalibrationProfile,
+        watermark_ts_ms: int,
+        tolerance: float = 1e-12,
+    ) -> RegimeDelta:
+        """Compare whole-batch per-zone draw speeds against zone-partitioned reporting.
+
+        Each zone arrives as its own submission (sharded reporting); the resulting per-zone
+        speeds must match the single whole-batch submission exactly.
+        """
+        by_zone: dict[str, list[NozzleReading]] = {}
+        for item in readings:
+            by_zone.setdefault(item.bushing_zone, []).append(item)
+
+        whole_grads = _draw_zone_gradients([readings], calibration, watermark_ts_ms)
+        zone_grads = _draw_zone_gradients(
+            [by_zone[zone] for zone in sorted(by_zone, reverse=True)],
+            calibration,
+            watermark_ts_ms,
+        )
+        zones = sorted(set(whole_grads) | set(zone_grads))
+        max_grad = max(
+            (abs(whole_grads.get(z, 0.0) - zone_grads.get(z, 0.0)) for z in zones),
+            default=0.0,
+        )
+        passed = max_grad <= tolerance
+        return RegimeDelta(
+            regime="zone_partitioned",
+            max_temp_mean_delta=0.0,
+            max_temp_var_delta=0.0,
+            max_grad_delta=max_grad,
+            max_weight_delta=0.0,
+            passed=passed,
         )
 
     def verify_fault_replay(self, seed: int = 42, tolerance: float = 1e-12) -> FaultReplayReport:

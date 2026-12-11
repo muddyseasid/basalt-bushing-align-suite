@@ -36,10 +36,10 @@ PYTHONPATH=src python3 -m basalt_bushing_align.cli serve --host 127.0.0.1 --port
 
 系统由七个物理独立的领域子包构成严格有向无环依赖（DAG），各子包统一通过 `schemas.py` 与 `facade.py` 暴露公共接口，由顶层 `workflow.py` 编排串联：
 
-1. `nozzle_frame_ingest`：漏板孔位热电偶采样帧接入，执行因果事件时间戳水位截断（防止未来窗口热场泄漏）、堵孔与微批填充槽位零贡献掩码、异常哨兵值隔离以及规范键排序与帧内去重。
+1. `nozzle_frame_ingest`：漏板孔位热电偶采样帧接入，执行因果事件时间戳水位截断（防止未来窗口热场泄漏）、堵孔/微批填充槽位/超时读数的零贡献掩码、异常哨兵值隔离、按温区切片统计以及规范键排序与帧内去重。
 2. `melt_offset_norm`：高基准熔体温度大偏移场景下的锚点平移中心矩统计与标准化，防范大均值相减导致的有效位数丢失，并对零方差恒温区与空桶提供安全降级保护。
 3. `bushing_tree_fold`：基于规范键排序与无误差分裂双精度补偿（double-double pair）的成对二叉树归约引擎，支持跨分片结合律合并与迟到分片精确代数撤回，消除浮点加和顺序误差。
-4. `draw_rate_accum`：拉丝牵伸速度梯度微批累积、L2 范数限幅、基于确定性提交步数的衰减调度，以及标定版本切换时的代际隔离（阻止旧版本残余梯度跨代混入）。
+4. `draw_rate_accum`：拉丝牵伸速度梯度微批累积、L2 范数限幅、基于确定性提交步数的衰减调度，以及标定版本切换时的代际隔离（阻止旧版本残余梯度跨代混入）。按采样轮次（`round_key`）为每区计算绝对目标速度：分批、混送、乱序或重试上报都收敛到与整批完全相同的调速值，每区每轮只生效一次；邻区未齐时由窗口策略决定先调还是等齐并返回理由。
 5. `filament_drift_fence`：断纤热冲击脉冲与漏板区段温漂监测，采用最大值平移指数归一化计算极端幅值下的防上下溢区段权重，并将超限或张力跌落区段隔离出正常控制反馈。
 6. `furnace_snap_store`：基于 SQLite WAL 模式的标定快照持久化层（`bushing_calibrations`、`nozzle_commits`、`furnace_rollbacks`），通过 `BEGIN IMMEDIATE` 事务提供乐观锁版本校验、幂等批次去重、提交撤回与原子版本回滚，并将激活标定版本透传至下游各计算模块。
 7. `bushing_audit_replay`：六态切批/乱序/分片/填充等价对拍器、迟到撤回与版本回滚故障回放器，以及 `tracemalloc` 峰值内存与 P95 延迟基准测试套件。
@@ -50,7 +50,7 @@ PYTHONPATH=src python3 -m basalt_bushing_align.cli serve --host 127.0.0.1 --port
 
 - `GET /healthz`：服务健康检查，返回运行状态、当前激活标定版本与已提交批次数。
 - `GET /routes`：返回已注册路由清单与说明。
-- `POST /api/v1/bushing/frames`：提交一批漏板孔位热电偶采样帧并执行因果过滤、树形归约、牵伸累积与快照提交。
+- `POST /api/v1/bushing/frames`：提交一批漏板孔位热电偶采样帧并执行因果过滤、树形归约、牵伸累积与快照提交。支持 `zone`（按温区统计）、`round_key`（采样轮次）、`expected_zones`（本轮温区全集）与 `now_ts_ms`（调度时钟）；响应含逐区 `draw_decisions`（调速/等待及理由）。
 - `GET /api/v1/bushing/snapshot`：查询当前激活标定配置、各漏板区段归约统计、牵伸梯度累积状态、离群隔离区段及摘要指纹。
 - `GET /api/v1/bushing/audit`：触发六态等价对拍与故障回放校验并返回最大数值偏差报告。
 - `POST /api/v1/bushing/revert`：执行标定版本切换/回滚或指定批次迟到撤回操作。

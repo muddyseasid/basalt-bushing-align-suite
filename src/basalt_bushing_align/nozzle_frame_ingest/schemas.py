@@ -22,6 +22,9 @@ class NozzleReading:
     is_padding: bool = False
     calibration_version: int = 1
     retracted: bool = False
+    # Trailing fields keep the historical positional constructor signature intact.
+    is_timeout: bool = False
+    sample_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize reading to a JSON-compatible dictionary."""
@@ -36,13 +39,28 @@ class NozzleReading:
             "draw_speed_mps": self.draw_speed_mps,
             "is_plugged": self.is_plugged,
             "is_padding": self.is_padding,
+            "is_timeout": self.is_timeout,
             "calibration_version": self.calibration_version,
             "retracted": self.retracted,
+            "sample_key": self.sample_key,
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> NozzleReading:
-        """Construct a NozzleReading from a validated mapping."""
+        """Construct a NozzleReading from a validated mapping.
+
+        Several field spellings are accepted for timed-out sensor readings so that
+        gateways using ``timed_out`` / ``is_stale`` / ``timeout`` remain compatible.
+        Sampling-round identifiers are likewise accepted as ``sample_key`` / ``sample_id``.
+        """
+        timeout_value = payload.get(
+            "is_timeout",
+            payload.get(
+                "timed_out",
+                payload.get("is_stale", payload.get("timeout", False)),
+            ),
+        )
+        sample_value = payload.get("sample_key", payload.get("sample_id", ""))
         return cls(
             frame_id=str(payload["frame_id"]),
             batch_key=str(payload.get("batch_key", "default-batch")),
@@ -54,8 +72,10 @@ class NozzleReading:
             draw_speed_mps=float(payload.get("draw_speed_mps", 18.0)),
             is_plugged=bool(payload.get("is_plugged", False)),
             is_padding=bool(payload.get("is_padding", False)),
+            is_timeout=bool(timeout_value),
             calibration_version=int(payload.get("calibration_version", 1)),
             retracted=bool(payload.get("retracted", False)),
+            sample_key=str(sample_value or ""),
         )
 
 
@@ -86,6 +106,22 @@ class IngestStats:
     sentinel_filtered_count: int
     duplicate_filtered_count: int
     retracted_filtered_count: int
+    timeout_filtered_count: int = 0
+    cross_zone_filtered_count: int = 0
+
+    @property
+    def excluded_count(self) -> int:
+        """Total readings excluded from draw-rate contribution."""
+        return (
+            self.masked_count
+            + self.future_fenced_count
+            + self.late_dropped_count
+            + self.sentinel_filtered_count
+            + self.duplicate_filtered_count
+            + self.retracted_filtered_count
+            + self.timeout_filtered_count
+            + self.cross_zone_filtered_count
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,5 +153,8 @@ class IngestedBatch:
                 "sentinel_filtered_count": self.stats.sentinel_filtered_count,
                 "duplicate_filtered_count": self.stats.duplicate_filtered_count,
                 "retracted_filtered_count": self.stats.retracted_filtered_count,
+                "timeout_filtered_count": self.stats.timeout_filtered_count,
+                "cross_zone_filtered_count": self.stats.cross_zone_filtered_count,
+                "excluded_count": self.stats.excluded_count,
             },
         }

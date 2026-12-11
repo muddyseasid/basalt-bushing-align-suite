@@ -148,7 +148,7 @@ class FilamentDriftFence:
         """Flag individual frame IDs showing acute filament-break tension collapse."""
         shock_ids: list[str] = []
         for item in readings:
-            if item.is_padding or item.is_plugged or item.retracted:
+            if item.is_padding or item.is_plugged or item.retracted or item.is_timeout:
                 continue
             if item.draw_tension_n < calibration.min_tension_n * 0.65:
                 shock_ids.append(item.frame_id)
